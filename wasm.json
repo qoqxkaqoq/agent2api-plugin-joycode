@@ -1,0 +1,46 @@
+{
+  "abi": 1,
+  "verified": false,
+  "requires": [
+    "http.v1",
+    "http.timeout.v1",
+    "resources.v1",
+    "accounts.cas.v1",
+    "accounts.identity.v1",
+    "catalog.v1",
+    "chat.stream.v1",
+    "protocol.convert.v1",
+    "login.forms.v1",
+    "login.managed.v1",
+    "login.loopback.v1",
+    "state.v1",
+    "clock.v1",
+    "random.v1",
+    "locks.v1",
+    "settings.v1",
+    "settings.schema.v1",
+    "errors.v1"
+  ],
+  "origins": [
+    "https://api-ai.jd.com"
+  ],
+  "managed_login": {
+    "methods": [0],
+    "custom_loopback_profiles": [
+      {
+        "id": "joycode.web.v1",
+        "method": 0,
+        "host": "127.0.0.1",
+        "path": "/",
+        "ports": [0],
+        "authorization_origins": ["https://joycode.jd.com"],
+        "callback_method": "get",
+        "require_state": false,
+        "code_param": "pt_key",
+        "redirect_in_query": false
+      }
+    ]
+  },
+  "memory_mib": 128,
+  "concurrency": 8
+}
