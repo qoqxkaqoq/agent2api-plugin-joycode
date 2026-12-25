@@ -4,6 +4,8 @@
 
 本插件由 magpie 社区的 [JoyCode 插件](https://github.com/magpie-community/plugins/tree/main/packages/joycode) 移植改写为符合 [Agent2API 插件开发规范](https://agent2api.dev/plugin-docs) 的 Rust WASM 沙箱插件，并对照本机安装的 **JoyCode 官方桌面客户端（0.8.18）** 源码核对了签名、请求头与登录回调协议。
 
+> 维护者 / 二次开发：上游移植基线 commit、文件级逻辑对照表和宿主契约踩坑记录见 [AGENTS.md](AGENTS.md)。
+
 ## 功能
 
 - **彩网关三协议转发**：按模型目录 `extJson.adapterType` 自动选择上游协议与 `functionId`：
