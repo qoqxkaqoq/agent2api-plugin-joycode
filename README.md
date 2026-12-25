@@ -63,8 +63,8 @@ python pack.py --sdk-path ../Agent2Providers/wasm/sdk
 ```
 
 生成文件（位于 `dist/`）：
-- `agent2api-wasm-joycode-0.1.2-wasm32-unknown-unknown.zip`
-- `agent2api-wasm-joycode-0.1.2-wasm32-unknown-unknown.zip.sha256`
+- `agent2api-wasm-joycode-0.1.3-wasm32-unknown-unknown.zip`
+- `agent2api-wasm-joycode-0.1.3-wasm32-unknown-unknown.zip.sha256`
 
 ### 从 GitHub 安装
 
@@ -97,7 +97,8 @@ python pack.py --sdk-path ../Agent2Providers/wasm/sdk
 
 ## 已验证范围与已知限制
 
-- 已验证：Rust 单元测试 9/9 通过；编译打包后的 `joycode.wasm` 在 `wasmtime` 沙箱内用真实账号跑通 `userInfo`、浏览器登录状态机（含 CSRF 拦截）、5 个在线模型同步、积分查询；5 个 Chat 模型（GLM-5.3-agent、Kimi-K3.1-agent、DeepSeek-V4.1-Flash-1017-agent、Qwen-3.8-Max-agent、MiniMax-M3-agent）全部真实流式返回正常文本与 `stop` 结束；另实测通过 `tool_calls` 流式工具调用（正确返回函数名、参数增量与 `tool_calls` 结束原因）及 `reasoning_effort: "none"` 关闭思考转换。
+- 已验证：Rust 单元测试 10/10 通过；编译打包后的 `joycode.wasm` 在 `wasmtime` 沙箱内用真实账号跑通 `userInfo`、浏览器登录状态机（含 CSRF 拦截）、`classify` 封闭四档契约、5 个在线模型同步、积分查询；5 个 Chat 模型（GLM-5.3-agent、Kimi-K3.1-agent、DeepSeek-V4.1-Flash-1017-agent、Qwen-3.8-Max-agent、MiniMax-M3-agent）均曾真实流式返回正常文本与 `stop` 结束；另实测通过 `tool_calls` 流式工具调用（正确返回函数名、参数增量与 `tool_calls` 结束原因）及 `reasoning_effort: "none"` 关闭思考转换。
+- `0.1.3` 起错误分类严格按宿主 `ErrorClass` 四档返回；若上游返回 `403 AI_GRAY_ACCESS_DENIED（访问受限，请联系管理员开通）`，表示 **JoyCode 服务端当前拒绝该账号/租户的模型调用权限**（非 ptKey 过期，也不是积分耗尽），插件会原样透出该原因，需前往 JoyCode 开通对应模型权限或联系管理员/稍后重试。
 - `anthropic` 与 `openai-response` 上游协议已实现完整逻辑（依赖宿主 `protocol.convert.v1`），但本机测试账号当前模型目录只返回 Chat 类模型，尚未在真实 Anthropic / Responses 上游模型上跑通，首次使用时建议在 Agent2API「模型测试」里验证对应模型。
 - `ptKey` 无自动续期接口，票据失效后在账号页重新登录即可。
 - 本插件为非官方适配，与京东、Agent2API、magpie 官方无隶属关系。代码采用 MIT 许可；`agent2api-wasm-sdk` 采用 AGPL-3.0-only 许可，发布静态链接后的二进制分发请遵守 AGPL-3.0 要求。

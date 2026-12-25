@@ -66,8 +66,7 @@ fn metadata() -> Value {
         vec![
             class("rate_limit", &[429], &["1051"]),
             class("auth", &[401], &["401", "joycode_auth_expired"]),
-            // 403 权限拒绝（含套餐模型未开通、普通 403）不能误标为登录失效。
-            class("unsupported", &[403], &[]),
+            // 403 权限拒绝（含套餐模型未开通、AI_GRAY_ACCESS_DENIED）不标 auth，避免误判为登录失效。
             class("bad_request", &[400, 413, 422], &["context_length_exceeded"]),
         ],
         vec![],

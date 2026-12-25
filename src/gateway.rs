@@ -128,7 +128,10 @@ pub fn is_auth_failure(status: u16, value: &Value) -> bool {
 }
 
 pub fn is_gray_denied(value: &Value) -> bool {
-    let code_str = value["code"].as_str().or_else(|| value["error"]["code"].as_str()).unwrap_or("");
+    let code_str = value["code"].as_str()
+        .or_else(|| value["error"]["code"].as_str())
+        .or_else(|| value["providerCode"].as_str())
+        .unwrap_or("");
     code_str == GRAY_ACCESS_DENIED
         || error_message(value).is_some_and(|m| m.contains(GRAY_ACCESS_DENIED))
 }

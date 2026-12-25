@@ -340,6 +340,30 @@ def main() -> int:
     tx = rpc("token.expiring", {"provider": "joycode", "account": "sim-account", "minLeadMs": 0})
     assert tx is False, f"token.expiring 必须返回布尔值: {tx!r}"
 
+    # 4.6 classify 必须严格符合宿主 proto::ErrorClass 封闭四档（tag="kind"），否则宿主报 unknown variant
+    def assert_error_class(value: dict, expected_kind: str, expected_status: int | None = None):
+        assert not value.get("__rpc_failed"), value
+        kind = value.get("kind")
+        assert kind in ("quota_limited", "token_expired", "content_blocked", "fatal"), f"非法 ErrorClass.kind: {value}"
+        if expected_kind is not None:
+            assert kind == expected_kind, f"kind 期望 {expected_kind} 实得 {value}"
+        assert isinstance(value.get("message"), str) and value["message"], f"ErrorClass 必须有 message: {value}"
+        if kind != "token_expired":
+            st = value.get("status")
+            assert isinstance(st, int) and 400 <= st < 600, f"ErrorClass.status 非法: {value}"
+            if expected_status is not None:
+                assert st == expected_status, f"status 期望 {expected_status} 实得 {value}"
+
+    assert_error_class(rpc("classify", {"status": 403, "body": {
+        "message": "访问受限，请联系管理员开通", "code": None, "providerCode": "AI_GRAY_ACCESS_DENIED", "upstreamCode": None,
+    }}), "fatal", 403)
+    assert_error_class(rpc("classify", {"status": 403, "body": {
+        "message": "无权限", "code": None, "providerCode": "empty_response",
+    }}), "fatal", 403)
+    assert_error_class(rpc("classify", {"status": 401, "body": {"message": "过期", "providerCode": "joycode_auth_expired"}}), "token_expired")
+    assert_error_class(rpc("classify", {"status": 429, "body": {"message": "限流", "code": 1051}}), "quota_limited", 429)
+    print("[4.6] classify 封闭枚举契约通过（fatal / token_expired / quota_limited，灰度码经 providerCode 识别）")
+
     # 5. 模型目录刷新与缓存
     mr = rpc("models.refresh", {"force": True, "provider": "joycode"})
     assert mr.get("refreshed") is True and mr.get("count", 0) > 0, redact(mr)
@@ -372,7 +396,17 @@ def main() -> int:
             "stream": True,
         },
     })
-    if conv is not None:
+    if conv is not None and conv.get("__rpc_failed"):
+        # 上游灰度门禁拦截（账号未开通/被管理员限制）时，插件必须返回 HTTP 403 + AI_GRAY_ACCESS_DENIED，而非自造错误码。
+        if conv.get("status") == 403 and conv.get("code") == "AI_GRAY_ACCESS_DENIED":
+            cls = rpc("classify", {"status": 403, "body": {
+                "message": conv.get("message"), "code": None,
+                "providerCode": conv.get("code"), "upstreamCode": conv.get("upstream_code"),
+            }})
+            assert_error_class(cls, "fatal", 403)
+            print(f"[7] 注意：上游当前拒绝该账号模型调用（HTTP 403 / AI_GRAY_ACCESS_DENIED）：{conv.get('message')}")
+            print("    插件已正确抛出 403 + AI_GRAY_ACCESS_DENIED，且 classify 分类为 fatal 可正常解析；跳过实时对话/工具测试。")
+            return 0
         assert not conv.get("__rpc_failed"), f"conversation 报错: {redact(conv)}"
     raw_sse = b"".join(state["stream_chunks"]).decode("utf-8")
     assert state["stream_status"] == 200, f"stream.head status = {state['stream_status']}"

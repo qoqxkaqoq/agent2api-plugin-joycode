@@ -115,7 +115,16 @@
      - `login.start`：先 `managed::context()` 拿 `interaction`（即 `expected`）与 `flow` → `managed::open_loopback` → 用回调端口构造 JoyCode 登录 URL → `managed::publish_browser` → **返回 `{ "flow": ctx.flow }`**（缺 `flow` 或未 publish 都会报 502）。
      - `login.callback`：**第一步必须调 `managed::take_input()`** 消费材料（不消费会被主程序以「插件未消费当前可信登录材料」拒掉），材料结构为 `{"url": 完整回调URL}`（手动粘贴路径也是 `{url}`）→ 解析/验票后返回 `{"state":"done","account":{identity, public, secret, desktop:false}}`；失败返回 `{"state":"failed","message":...}`（宿主会终止本次登录任务并展示该 message）。
      - `login.poll`：返回 `{"state":"pending","hint":"..."}` 即可，**不要**在 `poll` 里返回 `done`（回调完成统一由监听器或手动提交触发的 `login.callback` 完成）。
-5. **版本与打包一致性**：
+5. **`classify` RPC 返回 `proto::ErrorClass` 封闭四档（`0.1.3` 修复）**：
+   - 主程序 `plugin_host/rpc.rs` `classify_error_async` 会执行 `serde_json::from_value::<proto::ErrorClass>(value)`（定义在 `crates/provider-protocol/src/chat.rs`：`#[serde(tag = "kind", rename_all = "snake_case")]`）。
+   - **只允许 4 个 `kind`**：`quota_limited` / `token_expired` / `content_blocked` / `fatal`。所有变体都必须带非空 `message`；除 `token_expired` 外还必须带合法 `status`（u16）。`reset_at`、`upstream_code` 为可选字段。
+   - 反例：返回 `{kind:"unsupported", retryable:false}`（或 `auth` / `rate_limit` / `bad_request` / `upstream`）会触发 **`插件返回的错误分类无法解析：unknown variant 'unsupported'`**，把真实上游错误彻底吞掉。`retryable` 字段不属于该枚举。
+   - 主程序传给 `classify` 的 `body`（非 strict 插件的 `forward_conversation` / `classify_inband_stream_error`）形如：
+     `{ "message": "...", "code": <数值 upstream_code 或 null>, "providerCode": "<字符串错误码>", "upstreamCode": <i64|null>, "resetAt"?: <ms> }`。
+     字符串业务码在 **`providerCode`**（如 `AI_GRAY_ACCESS_DENIED`），不在 `code`（`code` 是数值或 `null`）。`gateway::is_gray_denied` 因此必须同时检查 `providerCode`。
+   - 注意区分：`metadata()` 里 `error_rules::attach` 的 `error_classifications`（`class("rate_limit"|"auth"|"bad_request", ...)`）是路由面板的策略规则格式，**不是** `classify` RPC 的返回类型，两套 `kind` 不能混用。
+   - 上游灰度门禁 `AI_GRAY_ACCESS_DENIED` 的实测形态（2026-12-25 复现）：HTTP **200** + `Content-Type: text/event-stream`，正文却是**不带换行、无 `data:` 前缀的裸 JSON** `{"error":{"code":"AI_GRAY_ACCESS_DENIED","message":"访问受限，请联系管理员开通"}}`。插件在 `chat::probe_response` 对首字符为 `{` 的响应读完整 JSON 交给 `errors::failure` 归一为 HTTP 403 + code `AI_GRAY_ACCESS_DENIED`，`forward` 强制刷新一次 `userInfo` 重试；二次仍拒则经 `classify` 返回 `fatal`（status 403）原样透出文案，**不要**把普通 403 当 `token_expired`（ptKey 未过期，403 也不代表登录失效）。
+6. **版本与打包一致性**：
    - `Cargo.toml` `version` 与 `pack.json` `version` 必须一致。
    - 改 `pack.json`（包括 `homepage`）或 `wasm.json` 后**必须重新执行 `pack.py`**，保证 Release zip 内嵌清单与 git tag 根目录清单完全一致（社区巡检会比对）。
 
@@ -158,5 +167,6 @@ python scripts/e2e_sim.py --model GLM-5.3-agent
 
 - `0.1.0`：初版移植（非托管 `manualCallback` 登录导致 `127.0.0.1` 报 `ERR_CONNECTION_REFUSED`；`token.ensure` 返回对象导致测试报 token 非字符串）。
 - `0.1.1`：登录改为托管 loopback 自动回调；`token.ensure` 问题仍存在。
-- `0.1.2`（当前线上发布版）：修复 `token.ensure`/`token.refresh` 返回 `ptKey` 字符串，`pack.json` `homepage` 指向本仓库。
+- `0.1.2`：修复 `token.ensure`/`token.refresh` 返回 `ptKey` 字符串，`pack.json` `homepage` 指向本仓库。
+- `0.1.3`（当前线上发布版）：修复 `classify` 误返回自造 `kind`（`unsupported`/`auth` 等）导致宿主反序列化失败；改为 `ErrorClass` 封闭四档并识别宿主 `providerCode`；`attach` 去掉 403 的 `unsupported` 规则；`probe_response` 对以 `{` 开头的 `text/event-stream` 裸 JSON 错误读全解析。
 - `wasm.json` 的 `verified` 保持 `false`：本账号 `joycode_modelList` 只返回 Chat 类模型，`anthropic_completions` 与 `responses_completions` 逻辑已移植但**尚未在真实 Anthropic / Responses 上游模型上跑通**，且需在 Agent2API 宿主界面完成最终验收后才改为 `true`。

@@ -268,7 +268,9 @@ fn probe_response(mut response: http::Response) -> Result<Probed> {
     if !expect_json {
         while buf.len() <= 65_536 {
             let trimmed = trim_start_ascii(&buf);
-            if trimmed.contains(&b'\n') || (!trimmed.is_empty() && !trimmed.starts_with(b"{")) {
+            // 上游错误有时以 text/event-stream + 裸 JSON（非 data: 前缀）返回；只要首字符是 { 就读完整 JSON，
+            // 只有明确以 data: / event: / : 注释等非 JSON 内容开头时才走流式分支。
+            if !trimmed.is_empty() && !trimmed.starts_with(b"{") {
                 return Ok(Probed::Sse(response, std::mem::take(&mut buf)));
             }
             match response.read()? {
