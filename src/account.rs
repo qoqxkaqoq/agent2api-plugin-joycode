@@ -22,7 +22,8 @@ fn hex16(input: &str) -> String {
 }
 
 /// 从单个字符串解析 ptKey：支持裸 ptKey、~/.joycode/auth.json、登录回调 URL 或常见 JSON 包装。
-pub fn extract_credential(raw: &str) -> Result<(String, String, String)> {
+/// 返回 (ptKey, tenant, loginType, erp)；erp 来自 auth.json 的 erp / joycode_fields.erp（官方 g1t 注入 body）。
+pub fn extract_credential(raw: &str) -> Result<(String, String, String, String)> {
     let trimmed = raw.trim().trim_start_matches('\u{feff}').trim();
     if trimmed.is_empty() {
         return Err(Error::http(400, "请提供 JoyCode ptKey、auth.json 内容或登录回调链接"));
@@ -51,13 +52,18 @@ pub fn extract_credential(raw: &str) -> Result<(String, String, String)> {
                 _ => {}
             }
         }
-        return validate_parts(pt_key, tenant, login_type);
+        return validate_parts(pt_key, tenant, login_type, String::new());
     }
 
-    validate_parts(trimmed.trim_matches(['"', '\'', '`']).to_string(), String::new(), String::new())
+    validate_parts(trimmed.trim_matches(['"', '\'', '`']).to_string(), String::new(), String::new(), String::new())
 }
 
-fn extract_from_json(value: &Value, depth: usize) -> Result<(String, String, String)> {
+fn erp_of_json(value: &Value) -> String {
+    let erp = text(value, &["erp"]);
+    if erp.is_empty() { text(&value["joycode_fields"], &["erp"]) } else { erp }
+}
+
+fn extract_from_json(value: &Value, depth: usize) -> Result<(String, String, String, String)> {
     if depth > 5 || !value.is_object() {
         return Err(Error::http(400, "凭据 JSON 中未找到 ptKey（tokens.access_token / pt_key）"));
     }
@@ -65,13 +71,15 @@ fn extract_from_json(value: &Value, depth: usize) -> Result<(String, String, Str
         let tenant = text(value, &["tenant"]);
         let tenant = if tenant.is_empty() { text(&value["tokens"], &["tenant"]) } else { tenant };
         let login_type = text(value, &["login_type", "loginType"]);
-        return validate_parts(pt_key.to_string(), tenant, login_type);
+        let erp = erp_of_json(value);
+        return validate_parts(pt_key.to_string(), tenant, login_type, erp);
     }
     let direct = text(value, &["ptKey", "pt_key", "token", "accessToken", "access_token", "apiKey", "key"]);
     if !direct.is_empty() {
         let tenant = text(value, &["tenant"]);
         let login_type = text(value, &["loginType", "login_type"]);
-        return validate_parts(direct, tenant, login_type);
+        let erp = erp_of_json(value);
+        return validate_parts(direct, tenant, login_type, erp);
     }
     for container in ["inputs", "secret", "auth", "payload", "data", "pluginSecret"] {
         if value[container].is_object() {
@@ -83,22 +91,24 @@ fn extract_from_json(value: &Value, depth: usize) -> Result<(String, String, Str
     Err(Error::http(400, "凭据 JSON 中未找到 ptKey（请粘贴完整 auth.json 或直接粘贴 ptKey）"))
 }
 
-fn validate_parts(pt_key: String, tenant: String, login_type: String) -> Result<(String, String, String)> {
+fn validate_parts(pt_key: String, tenant: String, login_type: String, erp: String) -> Result<(String, String, String, String)> {
     if pt_key.len() < 8 || pt_key.len() > 8192 || pt_key.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err(Error::http(400, "ptKey 格式无效：应为不含空白字符的 JoyCode 登录票据"));
     }
     let tenant = tenant.trim().to_string();
     let login_type = if login_type.trim().is_empty() { gateway::DEFAULT_LOGIN_TYPE.to_string() } else { login_type.trim().to_string() };
-    Ok((pt_key, tenant, login_type))
+    let erp = erp.trim().chars().take(256).collect::<String>();
+    Ok((pt_key, tenant, login_type, erp))
 }
 
-fn build_secret(pt_key: String, tenant: String, login_type: String) -> Value {
+fn build_secret(pt_key: String, tenant: String, login_type: String, erp: String) -> Value {
     let id = format!("joycode-{}", hex16(&format!("{pt_key}|{tenant}")));
     json!({
         "id": id,
         "ptKey": pt_key,
         "tenant": tenant,
         "loginType": login_type,
+        "erp": erp,
     })
 }
 
@@ -120,6 +130,10 @@ pub fn enrich_and_verify(mut secret: Value, strict: bool) -> Result<Value> {
                 secret["tenant"] = json!(user_tenant);
             }
             secret["orgFullName"] = json!(text(&data, &["orgFullName"]));
+            let erp = text(&data, &["erp"]);
+            if !erp.is_empty() {
+                secret["erp"] = json!(erp.chars().take(256).collect::<String>());
+            }
             if text(&secret, &["name"]).is_empty() {
                 let label = text(&data, &["userName", "erp", "realName"]);
                 secret["name"] = if label.is_empty() { json!(format!("JoyCode {user_id}")) } else { json!(label) };
@@ -161,8 +175,8 @@ pub fn normalize(params: &Value) -> Result<Value> {
         }
         Some("file_text") => {
             let content = source["content"].as_str().ok_or_else(|| Error::http(400, "凭据文件内容必须是文本"))?;
-            let (pt_key, tenant, login_type) = extract_credential(content)?;
-            let mut secret = build_secret(pt_key, tenant, login_type);
+            let (pt_key, tenant, login_type, erp) = extract_credential(content)?;
+            let mut secret = build_secret(pt_key, tenant, login_type, erp);
             secret = enrich_and_verify(secret, false)?;
             return Ok(normalized_account(secret));
         }
@@ -179,10 +193,10 @@ pub fn normalize(params: &Value) -> Result<Value> {
         }
     };
 
-    let (pt_key, mut tenant, mut login_type) = extract_credential(&raw)?;
+    let (pt_key, mut tenant, mut login_type, erp) = extract_credential(&raw)?;
     if !tenant_override.is_empty() { tenant = tenant_override; }
     if !login_type_override.is_empty() { login_type = login_type_override; }
-    let mut secret = build_secret(pt_key, tenant, login_type);
+    let mut secret = build_secret(pt_key, tenant, login_type, erp);
     if !name_hint.is_empty() && !name_hint.chars().any(char::is_control) {
         secret["name"] = json!(name_hint.chars().take(80).collect::<String>());
     }
@@ -319,7 +333,8 @@ mod tests {
     #[test]
     fn parses_auth_json() {
         let raw = r#"{"tokens":{"access_token":"MTc5OD1234567890abcdef","refresh_token":"MTc5OD1234567890abcdef"},"tenant":"tenant_demo","login_type":"PIN_JD_CLOUD","userName":"alice"}"#;
-        let (k, t, lt) = extract_credential(raw).unwrap();
+        let (k, t, lt, erp) = extract_credential(raw).unwrap();
+        assert_eq!(erp, "");
         assert_eq!(k, "MTc5OD1234567890abcdef");
         assert_eq!(t, "tenant_demo");
         assert_eq!(lt, "PIN_JD_CLOUD");
@@ -328,7 +343,7 @@ mod tests {
     #[test]
     fn parses_callback_url() {
         let url = "http://localhost:39123/?authPort=39123&authKey=abc123&pt_key=MY_PTK_1234567890&loginType=PIN_JD_CLOUD&tenant=tenant%20a";
-        let (k, t, lt) = extract_credential(url).unwrap();
+        let (k, t, lt, _) = extract_credential(url).unwrap();
         assert_eq!(k, "MY_PTK_1234567890");
         assert_eq!(t, "tenant a");
         assert_eq!(lt, "PIN_JD_CLOUD");

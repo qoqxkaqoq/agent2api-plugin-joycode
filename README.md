@@ -43,8 +43,18 @@
 
 ## 插件设置（覆盖参数）
 
+自 `0.2.0` 起，插件按官方桌面客户端（0.8.20 逆向核对）的请求形态发送：
+- **对话正文**注入官方同款身份字段：`client: "JoyCode Desktop"`、`clientVersion`、`loginType`、`tenant`（原值）、`erp`、`userId`、`orgFullName`、`language`、`sessionId`、`gitRepository/gitBranch/projectName`、`osName`、`deviceId`、`client_metadata`、`conversationId/turnId`、`requestKind: "turn"`、`autoModel`。
+- **请求头**：对话与查询请求带 `x-ms-client-request-id`（随机 UUID），`tenant` 头仅在含非 ASCII 时编码（官方 `xo()` 语义）；**不再**在对话请求发送 `X-JoyCode-Caller` / `X-JoyCode-IDE-Version`（官方仅每日积分发放时携带）。
+- **每日积分发放**（`pointsGrant`，默认开启）：登录成功与每天第一条消息时按官方形态调用 `points_grant`（body `{}`，携带 `X-JoyCode-Caller: IDE` 与 `X-JoyCode-IDE-Version: <clientVersion>`），按账号按天去重。
+- **逐动作上报**（`logHistory`，默认关闭）：按官方 `chatQ` 动作形态上报 `log_history`（含问题内容与主机名，出于隐私考虑默认关闭，可自填 `computerName`）。
+
 在插件设置页可调整（无需改代码重新编译）：
-- **IDE 版本请求头**（`ideVersion`）：默认 `0.7.0`，即 `X-JoyCode-IDE-Version`。
+- **官方客户端版本**（`clientVersion`）：默认 `0.8.20`；注入请求体 `clientVersion` 并作为 points_grant 的 `X-JoyCode-IDE-Version`。
+- **客户端 osName**（`osName`）：默认 `win32 x64 10.0.26100`（官方取 `${platform} ${arch} ${release}`）。
+- **每日积分发放**（`pointsGrant`）：默认开启。
+- **逐动作上报**（`logHistory`）：默认关闭；开启后建议同时设置 `computerName`。
+- **上报主机名**（`computerName`）：默认 `DESKTOP-JOYCODE`，仅 log_history 使用。
 - **彩网关签名 Key**（`signKey`）：默认 `0691a3f0b37b4a85aeb63ad0fc7db3ed`（客户端内嵌公开协议常量，非密钥）。
 - **压平 Chat 多轮消息**（`flatten`）：默认关闭。仅在上游拒绝多轮/工具正文时开启，开启后会丢失工具调用，只适合纯文本对话。
 
@@ -63,8 +73,8 @@ python pack.py --sdk-path ../Agent2Providers/wasm/sdk
 ```
 
 生成文件（位于 `dist/`）：
-- `agent2api-wasm-joycode-0.1.3-wasm32-unknown-unknown.zip`
-- `agent2api-wasm-joycode-0.1.3-wasm32-unknown-unknown.zip.sha256`
+- `agent2api-wasm-joycode-0.2.0-wasm32-unknown-unknown.zip`
+- `agent2api-wasm-joycode-0.2.0-wasm32-unknown-unknown.zip.sha256`
 
 ### 从 GitHub 安装
 

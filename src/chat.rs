@@ -1,6 +1,7 @@
 //! conversation 对话转发：
 //! 宿主传入统一 OpenAI Chat 正文，本模块按模型目录 adapterType 选择 JoyCode 上游协议与 functionId，
-//! 经宿主 protocol.convert.v1 转换请求/响应（非 chat 时），注入 JoyCode 身份字段，还原额外 SSE 包裹层。
+//! 经宿主 protocol.convert.v1 转换请求/响应（非 chat 时），按官方桌面客户端 0.8.20（main.js g1t/a1t/I1e）
+//! 注入 JoyCode 身份字段，还原额外 SSE 包裹层。
 
 use agent2api_wasm_sdk::{
     self as sdk, http, protocol, protocol::Converter, sse::SseDecoder,
@@ -137,6 +138,82 @@ impl Output {
             let _ = sdk::stream_event(&errors::event(error));
         }
     }
+}
+
+/// 按官方桌面客户端 g1t() 的赋值顺序，把身份字段注入对话正文顶层。
+/// 官方取值来源：client/clientVersion 常量与 semver.coerce；loginType/tenant/erp/userId/orgFullName
+/// 来自登录态；sessionId/deviceId 来自 client_metadata；conversationId/turnId 来自线程身份
+/// （缺 turnId 时 randomUUID）；requestKind 默认 "turn"；autoModel 布尔。
+/// 插件沙箱内没有官方 agent 运行时的 client_metadata / 工作区上下文：
+/// sessionId/conversationId/turnId 用每请求 UUID，deviceId 用账号派生的稳定 UUID，
+/// gitRepository/gitBranch/projectName 保持官方无工作区时的空串。
+pub fn inject_desktop_identity(body: &mut Value, secret: &Value, id_info: &Value, pt_key: &str) {
+    let login_type = account::login_type_of(secret);
+    let raw_tenant = account::tenant_of(secret);
+    let erp = secret["erp"].as_str().unwrap_or("").to_string();
+    let os_name = settings::os_name();
+    let session_id = gateway::uuid_v4().unwrap_or_default();
+    let device_id = gateway::stable_device_uuid(pt_key);
+    let conversation_id = gateway::uuid_v4().unwrap_or_default();
+    let turn_id = gateway::uuid_v4().unwrap_or_default();
+    body["client"] = json!(settings::DESKTOP_CLIENT);
+    body["clientVersion"] = json!(settings::client_version());
+    body["loginType"] = json!(login_type);
+    body["tenant"] = json!(raw_tenant);
+    body["erp"] = json!(erp);
+    body["userId"] = id_info["userId"].clone();
+    body["orgFullName"] = id_info["orgFullName"].clone();
+    body["language"] = json!("UNKNOWN");
+    body["sessionId"] = json!(session_id);
+    body["gitRepository"] = json!("");
+    body["gitBranch"] = json!("");
+    body["projectName"] = json!("");
+    body["osName"] = json!(os_name);
+    body["deviceId"] = json!(device_id);
+    body["client_metadata"] = json!({});
+    body["conversationId"] = json!(conversation_id);
+    body["turnId"] = json!(turn_id);
+    body["requestKind"] = json!("turn");
+    body["autoModel"] = json!(false);
+}
+
+/// 官方 log_history 的 chatQ 动作正文（Mrr()）：osName/ideaVersion/pluginVersion/computerName/
+/// client/loginErp/user/userToken/projectName/actionType/question/时间戳等。
+pub fn log_history_body(
+    secret: &Value,
+    id_info: &Value,
+    question: &str,
+    model: &str,
+    conversation_id: &str,
+    turn_id: &str,
+    started_at_ms: i64,
+    ended_at_ms: i64,
+) -> Value {
+    let version = settings::client_version();
+    let hostname = settings::computer_name();
+    json!({
+        "osName": settings::os_name(),
+        "ideaVersion": format!("joycode-desktop {version}"),
+        "pluginVersion": format!("joycode-desktop-{version}"),
+        "computerName": hostname,
+        "computerDomain": "",
+        "client": settings::DESKTOP_CLIENT,
+        "loginErp": secret["erp"].as_str().unwrap_or(""),
+        "user": id_info["userId"].clone(),
+        "userToken": "",
+        "projectName": "",
+        "curFileName": Value::Null,
+        "curFilePath": "",
+        "actionType": "chatQ",
+        "question": question.chars().take(500).collect::<String>(),
+        "resultCodeLine": 0,
+        "startTime": started_at_ms,
+        "endTime": ended_at_ms,
+        "consumeTime": (ended_at_ms - started_at_ms).max(0),
+        "conversationId": conversation_id,
+        "turnId": turn_id,
+        "model": model,
+    })
 }
 
 fn apply_chat_thinking(payload: &mut Value, reasoning: &Value) {
@@ -502,13 +579,23 @@ pub fn forward(mut params: Value) -> Result<()> {
     let payload = build_payload(&original, &model, protocol_kind, &meta)?;
     drop(original);
 
+    // 官方行为：登录时与每天第一条消息各发一次 points_grant（按账号按天去重）。
+    if settings::points_grant_enabled() {
+        maybe_grant_daily_points(&secret, &pt_key);
+    }
+    let started_at_ms = sdk::now();
+    let question = first_user_question(&payload);
+    #[allow(unused_assignments)]
+    let mut last_conversation_id;
+    #[allow(unused_assignments)]
+    let mut last_turn_id;
+
     for attempt in 0..2 {
         let id_info = account::identity_info(&secret, attempt > 0)?;
         let mut body = payload.clone();
-        body["userId"] = id_info["userId"].clone();
-        body["tenant"] = id_info["tenant"].clone();
-        body["orgFullName"] = id_info["orgFullName"].clone();
-        body["language"] = json!("UNKNOWN");
+        inject_desktop_identity(&mut body, &secret, &id_info, &pt_key);
+        last_conversation_id = body["conversationId"].as_str().unwrap_or("").to_string();
+        last_turn_id = body["turnId"].as_str().unwrap_or("").to_string();
 
         let header_tenant = {
             let t = account::tenant_of(&secret);
@@ -522,7 +609,13 @@ pub fn forward(mut params: Value) -> Result<()> {
         match probe_response(response)? {
             Probed::Sse(resp, prefix) => {
                 let mut reader = StreamReader { response: resp, prefix, pos: 0 };
-                return consume_stream(&mut reader, protocol_kind, &model);
+                let result = consume_stream(&mut reader, protocol_kind, &model);
+                report_history_if_enabled(
+                    &secret, &id_info, &question, &model,
+                    &last_conversation_id, &last_turn_id,
+                    started_at_ms,
+                );
+                return result;
             }
             Probed::Json { status, value } => {
                 if value.is_null() {
@@ -538,7 +631,13 @@ pub fn forward(mut params: Value) -> Result<()> {
                     return Err(error);
                 }
                 if valid_nonstream_json(&value, protocol_kind) {
-                    return emit_nonstream_as_sse(&value, &model, protocol_kind);
+                    let result = emit_nonstream_as_sse(&value, &model, protocol_kind);
+                    report_history_if_enabled(
+                        &secret, &id_info, &question, &model,
+                        &last_conversation_id, &last_turn_id,
+                        started_at_ms,
+                    );
+                    return result;
                 }
                 let error = Error::http(502, "JoyCode 未返回有效的对话响应").with_code("invalid_response");
                 return Err(error);
@@ -547,4 +646,182 @@ pub fn forward(mut params: Value) -> Result<()> {
     }
 
     Err(Error::http(403, "JoyCode 灰度访问被拒绝（AI_GRAY_ACCESS_DENIED），请确认账号已开通模型权限或稍后重试").with_code(gateway::GRAY_ACCESS_DENIED))
+}
+
+/// 官方每天（登录时 + 当天第一条消息）各发一次 points_grant：按账号按天（北京时间）去重。
+fn maybe_grant_daily_points(secret: &Value, pt_key: &str) {
+    use agent2api_wasm_sdk::state::{self, Scope};
+    const KEY: &str = "joycode_points_grant_day";
+    const SCHEMA: u32 = 1;
+    // 北京时间日期串（UTC+8 整天），与官方 dailyGrantDirectory 的按天语义一致。
+    let now = sdk::now();
+    let day = format!("{}", (now + 8 * 3_600_000) / 86_400_000);
+    if let Ok(snapshot) = state::get(Scope::Account, KEY, SCHEMA) {
+        if snapshot.compatible && snapshot.value.as_str() == Some(day.as_str()) {
+            return;
+        }
+    }
+    gateway::grant_points(pt_key, &account::tenant_of(secret), &account::login_type_of(secret));
+    if let Ok(snapshot) = state::get(Scope::Account, KEY, SCHEMA) {
+        let _ = state::compare_exchange(Scope::Account, KEY, SCHEMA, snapshot.revision, json!(day), 48 * 3_600 * 1000);
+    }
+}
+
+/// 官方 chatQ 动作的问题文本：取首条 user 消息内容（截断 500 字符）。
+fn first_user_question(payload: &Value) -> String {
+    let read_content = |m: &Value| -> String {
+        match &m["content"] {
+            Value::String(s) => s.clone(),
+            Value::Array(parts) => parts
+                .iter()
+                .filter_map(|p| p["text"].as_str().or_else(|| p.as_str()))
+                .collect::<Vec<_>>()
+                .join(""),
+            _ => String::new(),
+        }
+    };
+    if let Some(messages) = payload["messages"].as_array() {
+        for m in messages {
+            if m["role"] == json!("user") {
+                let q = read_content(m);
+                if !q.trim().is_empty() {
+                    return q.chars().take(500).collect();
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+fn report_history_if_enabled(
+    secret: &Value,
+    id_info: &Value,
+    question: &str,
+    model: &str,
+    conversation_id: &str,
+    turn_id: &str,
+    started_at_ms: i64,
+) {
+    if !settings::log_history_enabled() {
+        return;
+    }
+    let Ok(pt_key) = account::pt_key(secret) else { return };
+    let body = log_history_body(
+        secret,
+        id_info,
+        question,
+        model,
+        conversation_id,
+        turn_id,
+        started_at_ms,
+        sdk::now(),
+    );
+    gateway::report_log_history(
+        &pt_key,
+        &account::tenant_of(secret),
+        &account::login_type_of(secret),
+        &body,
+    );
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture_secret() -> Value {
+        json!({
+            "ptKey": "pt_key_demo_1234",
+            "tenant": "tenant_demo",
+            "loginType": "PIN_JD_CLOUD",
+            "erp": "erp_abc",
+            "userId": "u_1",
+        })
+    }
+
+    fn fixture_id_info() -> Value {
+        json!({ "userId": "u_1", "tenant": "tenant_demo", "orgFullName": "JD Cloud" })
+    }
+
+    #[test]
+    fn inject_desktop_identity_matches_official_g1t_fields() {
+        let mut body = json!({ "model": "GLM-5.3", "messages": [] });
+        inject_desktop_identity(&mut body, &fixture_secret(), &fixture_id_info(), "pt_key_demo_1234");
+        assert_eq!(body["client"], "JoyCode Desktop");
+        assert_eq!(body["clientVersion"], "0.8.20");
+        assert_eq!(body["loginType"], "PIN_JD_CLOUD");
+        assert_eq!(body["tenant"], "tenant_demo"); // 原值不编码
+        assert_eq!(body["erp"], "erp_abc");
+        assert_eq!(body["userId"], "u_1");
+        assert_eq!(body["orgFullName"], "JD Cloud");
+        assert_eq!(body["language"], "UNKNOWN");
+        assert_eq!(body["deviceId"], gateway::stable_device_uuid("pt_key_demo_1234"));
+        assert_eq!(body["gitRepository"], "");
+        assert_eq!(body["gitBranch"], "");
+        assert_eq!(body["projectName"], "");
+        assert!(body["osName"].as_str().unwrap().starts_with("win32 x64 "));
+        assert_eq!(body["client_metadata"], json!({}));
+        assert_eq!(body["requestKind"], "turn");
+        assert_eq!(body["autoModel"], false);
+        // 宿主 random 不可用时退化为空串而不是崩溃
+        if !body["sessionId"].as_str().unwrap_or("").is_empty() {
+            assert_eq!(body["sessionId"].as_str().unwrap().len(), 36);
+        }
+        if !body["turnId"].as_str().unwrap_or("").is_empty() {
+            assert_eq!(body["turnId"].as_str().unwrap().len(), 36);
+        }
+        if !body["conversationId"].as_str().unwrap_or("").is_empty() {
+            assert_eq!(body["conversationId"].as_str().unwrap().len(), 36);
+        }
+    }
+
+    #[test]
+    fn first_user_question_takes_first_user_text() {
+        let payload = json!({
+            "messages": [
+                { "role": "system", "content": "sys" },
+                { "role": "user", "content": "你好，帮我写代码" },
+                { "role": "assistant", "content": "ok" },
+            ]
+        });
+        assert_eq!(first_user_question(&payload), "你好，帮我写代码");
+        let blocks = json!({
+            "messages": [
+                { "role": "user", "content": [ { "type": "text", "text": "块内容" } ] },
+            ]
+        });
+        assert_eq!(first_user_question(&blocks), "块内容");
+        let long = json!({ "messages": [ { "role": "user", "content": "x".repeat(600) } ] });
+        assert_eq!(first_user_question(&long).chars().count(), 500);
+        assert_eq!(first_user_question(&json!({ "messages": [] })), "");
+    }
+
+    #[test]
+    fn log_history_body_matches_official_mrr_shape() {
+        let body = log_history_body(
+            &fixture_secret(),
+            &fixture_id_info(),
+            "问题内容",
+            "GLM-5.3",
+            "conv-1",
+            "turn-1",
+            1000,
+            2500,
+        );
+        assert_eq!(body["client"], "JoyCode Desktop");
+        assert_eq!(body["actionType"], "chatQ");
+        assert_eq!(body["question"], "问题内容");
+        assert_eq!(body["user"], "u_1");
+        assert_eq!(body["loginErp"], "erp_abc");
+        assert_eq!(body["conversationId"], "conv-1");
+        assert_eq!(body["turnId"], "turn-1");
+        assert_eq!(body["model"], "GLM-5.3");
+        assert_eq!(body["startTime"], 1000);
+        assert_eq!(body["endTime"], 2500);
+        assert_eq!(body["consumeTime"], 1500);
+        assert!(body["ideaVersion"].as_str().unwrap().starts_with("joycode-desktop 0."));
+        assert!(body["pluginVersion"].as_str().unwrap().starts_with("joycode-desktop-0."));
+        assert!(body["computerName"].as_str().is_some());
+        assert!(body["osName"].as_str().is_some());
+    }
 }

@@ -29,7 +29,15 @@
   | `Pr={responses:{...functionId:"responses_completions"}...}` | 全部 `functionId` 常量表（含 `joycode_modelList`、`joycode_userInfo`、`get_newpoint_ide`、`plugin_config`、`points_grant` 等） |
   | `function sn(`、`function Hvt(` | 签名 URL 构造函数 `sn`：取 `appid/functionId/t` + 额外参数按 key 排序去重，非空 value 用 `&` 连接，HMAC-SHA256 hex 放进 `sign` query；`t` 为毫秒时间戳 |
   | `function qf(`、`function Ks(` | `loginType` 取值（`login_type` -> 默认 `"PtKey"`；但本机登录态里 `login_type` 为 `PIN_JD_CLOUD`）与票据读取优先级 |
-  | `"X-JoyCode-Caller":"IDE"`、`"X-JoyCode-IDE-Version"` | 灰度门禁必需请求头（缺失会报 `AI_GRAY_ACCESS_DENIED`）；官方积分接口 `login_points_grant_request` 处也有完整请求头示例 |
+  | `"X-JoyCode-Caller":"IDE"`、`"X-JoyCode-IDE-Version"` | **仅 points_grant 携带**（`login_points_grant_request` 处）；对话/查询请求不带（0.8.20 逆向更正：早期版本曾认为对话必需） |
+  | `su="JoyCode Desktop"` | 对话正文 `client` 常量（`src/settings.rs` `DESKTOP_CLIENT`） |
+  | `function g1t(` | 官方对话身份字段注入：`client`/`clientVersion`（semver.coerce 兜底 "0.0.0"）/`loginType`/`tenant`（原值）/`erp`/`userId`/`orgFullName`/`language:"UNKNOWN"`/`sessionId`/`gitRepository`/`gitBranch`/`projectName`/`osName`/`deviceId`/`client_metadata`/`conversationId`/`turnId`/`requestKind`/`autoModel`；`src/chat.rs` `inject_desktop_identity` |
+  | `function a1t(` | conversationId=threadId、turnId=rootTurnId??turnId（缺则 randomUUID）、requestKind 默认 "turn"、autoModel 布尔 |
+  | `function I1e(` | client_metadata 透传；sessionId=metadata.session_id、deviceId=metadata["x-codex-installation-id"]、osName=`${platform} ${arch} ${release}`（截 128） |
+  | `de["x-ms-client-request-id"]=re.upstreamRequestId()` | 对话请求带随机 UUID（`t6` 构造器 `requestId=(0,No.randomUUID)()`），**不是** pid-序号-时间戳 |
+  | `function Mrr(` | log_history 正文：osName/ideaVersion(`joycode-desktop <ver>`)/pluginVersion(`joycode-desktop-<ver>`)/computerName/computerDomain/client/loginErp/user/userToken/projectName/actionType(`chatQ`)/question/startTime/endTime/consumeTime；头带 `cookie: pt_key=<ptKey>` |
+  | `headers:{accept:"application/json",ptKey,…,"x-ms-client-request-id":(0,_8e.randomUUID)()}` | 查询类（tokenUsage / web_search 等）请求头基线 |
+  | `"X-JoyCode-Caller":"IDE"` 于 points_grant | `X-JoyCode-IDE-Version` 值为客户端当前版本（非 0.7.0）；body 固定 `{}`；登录时 + 每天第一条消息各一次，本地按天去重 |
   | `async function M0e(` | 官方桌面登录：本机起 HTTP 服务，授权 URL 为 `https://joycode.jd.com/login/?ideAppName=JoyCode&fromIde=ide&redirect=0&authPort=<port>&authKey=<48位hex>`，回调在根路径 `/?authPort&authKey&pt_key&loginType&tenant&isColor...` |
   | `function Dvt(` | 回调参数落盘规则：`tokens.access_token` 和 `tokens.refresh_token` 写入的都是 query 里的 `pt_key`；`login_type` 默认取回调 `loginType` 否则 `"PtKey"` |
 - **本机登录态文件**：`%USERPROFILE%\.joycode\auth.json`（即 `C:\Users\<用户>\.joycode\auth.json`）。
@@ -57,10 +65,10 @@
 
 | 上游 `packages/joycode/index.mjs` 模块/函数 | 本仓库位置 | 说明 / 移植差异 |
 |---|---|---|
-| `SIGN_KEY`、`APPID`、`FUNCTION_IDS`、`LOGIN_TYPE`（L27–L77） | `src/gateway.rs` 常量、`src/settings.rs` | 硬编码环境变量 `JOYCODE_SIGN_KEY` / `JOYCODE_IDE_VERSION` 改为 Agent2API 插件设置 `signKey` / `ideVersion`（`settings.get`） |
+| `SIGN_KEY`、`APPID`、`FUNCTION_IDS`、`LOGIN_TYPE`（L27–L77） | `src/gateway.rs` 常量、`src/settings.rs` | 硬编码环境变量 `JOYCODE_SIGN_KEY` 改为插件设置 `signKey`；`ideVersion` 已被 `clientVersion` 取代（0.2.0 起对齐官方：对话不带该头，仅 points_grant 带，值为 clientVersion） |
 | `VERIFIED_CONTEXT_LIMITS`、`accountContext`（L54–L65、L209–L216） | `src/models.rs` 同名常量、`context_limit` | 保留实测窗口与 `contextWindowByPlatform["JoyCode Desktop"]` 向下取整 10 万逻辑 |
 | `signQuery` / `buildGatewayUrl`（L130–L146） | `src/gateway.rs` `signed_url_at` / `gateway_url` | 改为每次请求现算时间戳与 HMAC-SHA256 hex（`hmac`+`sha2` crate），时间源 `sdk::now()`（毫秒） |
-| `IDE_HEADERS`、`buildGatewayHeaders`（L152–L163） | `src/gateway.rs` `gateway_headers` + `encode_uri_component` | `tenant` 头用 JS `encodeURIComponent` 兼容的百分号编码（UTF-8 大写 hex）；头含 `ptKey`、`loginType`、`X-JoyCode-Caller: IDE` |
+| `IDE_HEADERS`、`buildGatewayHeaders`（L152–L163） | `src/gateway.rs` `gateway_headers`/`query_headers`/`points_grant_headers`/`log_history_headers` | 对话/查询头带 `x-ms-client-request-id`（UUID），`tenant` 头按官方 `xo()`（仅含非 ASCII 才 `encodeURIComponent`）；points_grant 头带 `X-JoyCode-Caller: IDE` 与 `X-JoyCode-IDE-Version: <clientVersion>`；log_history 头带 `cookie: pt_key=…` |
 | `modelExtJson`、`adapterProtocol`、`reasoningEfforts`、`reasoningVariants`、`applyChatThinking`（L165–L207） | `src/models.rs` `ext_json`/`adapter_protocol`/`efforts_of`、`src/chat.rs` `apply_chat_thinking` | 上游把协议交给 AI SDK npm 包，本仓库统一转成 OpenAI Chat SSE 输出，Responses/Anthropic 上游通过宿主 `protocol::request` 和 `protocol::Converter` 转换 |
 | `LOW_EFFORT_FALLBACKS`、`withoutUnstoredReasoningIds`（L46–L51、L253–L264） | `src/chat.rs` `build_payload` | Responses `store != true` 时去 `input` 中 `type=="reasoning"` 的 `id`；指定 GPT 模型 `none`/`minimal` -> `low`（规则与上游一致） |
 | `flattenMessages` / `flattenBody`（L270–L326） | `src/chat.rs` `flatten_chat` | 上游 `plugin options {flatten:true}` 改为插件设置 `flatten`（布尔，默认关） |
@@ -86,8 +94,9 @@
   - OpenAI Responses → `responses_completions`
   - Anthropic Messages → `anthropic_completions`
 - 查询类 `functionId`：`joycode_userInfo`（POST `{}`）、`joycode_modelList`（POST `{}`）、`plugin_config`（POST `{"sceneType":"billingRate"}`）、`get_newpoint_ide`（POST `{}`）。
-- 请求头：`ptKey`、`loginType`（默认 `PIN_JD_CLOUD`）、`tenant`（非空才带，值须 `encodeURIComponent` 编码）、`X-JoyCode-Caller: IDE`、`X-JoyCode-IDE-Version`（默认 `0.7.0`）。**不要**把上游 Authorization / x-api-key 透传上去。
-- 身份注入：三种协议正文顶层都注入 `userId`、`tenant`、`orgFullName`（缺省 `""`）和 `language: "UNKNOWN"`。缺少这些字段上游会返回灰度门禁拒绝。
+- 请求头（0.2.0 对齐官方 0.8.20）：`ptKey`、`loginType`（默认 `PIN_JD_CLOUD`）、`tenant`（非空才带；官方 `xo()` 语义：仅含非 ASCII 才 encodeURIComponent）、`x-ms-client-request-id`（随机 UUID）。对话与查询请求**不带** `X-JoyCode-Caller` / `X-JoyCode-IDE-Version`（官方仅 points_grant 携带）。**不要**把上游 Authorization / x-api-key 透传上去。
+- 身份注入（0.2.0 对齐官方 g1t）：三协议正文顶层注入 `client: "JoyCode Desktop"`、`clientVersion`、`loginType`、`tenant`（原值不编码）、`erp`、`userId`、`orgFullName`、`language: "UNKNOWN"`、`sessionId`、`gitRepository`/`gitBranch`/`projectName`（无工作区为空串）、`osName`、`deviceId`（账号派生稳定 UUID）、`client_metadata: {}`、`conversationId`/`turnId`（每请求 UUID）、`requestKind: "turn"`、`autoModel: false`。缺少身份字段上游会返回灰度门禁拒绝。
+- 伴生调用（0.2.0）：`points_grant` 登录时 + 每天第一条消息各一次（body `{}`，按账号按北京时间天去重，失败静默）；`log_history` 可选开启（默认关闭，发送问题内容与主机名，隐私考量）。`tokenUsage`/`web_search`/`autoModelDecision` 为官方用户主动触发的功能调用，插件未实现（非每请求伴生）。
 
 ---
 
@@ -168,5 +177,6 @@ python scripts/e2e_sim.py --model GLM-5.3-agent
 - `0.1.0`：初版移植（非托管 `manualCallback` 登录导致 `127.0.0.1` 报 `ERR_CONNECTION_REFUSED`；`token.ensure` 返回对象导致测试报 token 非字符串）。
 - `0.1.1`：登录改为托管 loopback 自动回调；`token.ensure` 问题仍存在。
 - `0.1.2`：修复 `token.ensure`/`token.refresh` 返回 `ptKey` 字符串，`pack.json` `homepage` 指向本仓库。
-- `0.1.3`（当前线上发布版）：修复 `classify` 误返回自造 `kind`（`unsupported`/`auth` 等）导致宿主反序列化失败；改为 `ErrorClass` 封闭四档并识别宿主 `providerCode`；`attach` 去掉 403 的 `unsupported` 规则；`probe_response` 对以 `{` 开头的 `text/event-stream` 裸 JSON 错误读全解析。
+- `0.1.3`：修复 `classify` 误返回自造 `kind`（`unsupported`/`auth` 等）导致宿主反序列化失败；改为 `ErrorClass` 封闭四档并识别宿主 `providerCode`；`attach` 去掉 403 的 `unsupported` 规则；`probe_response` 对以 `{` 开头的 `text/event-stream` 裸 JSON 错误读全解析。
+- `0.2.0`（当前）：对齐官方桌面客户端 0.8.20（安装包 `JoyCode-Installer-windows.exe` 解包 `app.asar`→`dist/main.js` 逆向核对）：对话正文按官方 `g1t()` 注入全量身份字段；请求头改为 `x-ms-client-request-id`（UUID）+ `xo()` 语义 tenant 编码，对话不再带 `X-JoyCode-*`；新增 `points_grant`（登录 + 每日首条消息，默认开）与可选 `log_history`（默认关）伴生调用；设置项 `ideVersion` 由 `clientVersion`（默认 0.8.20）取代，新增 `osName` / `computerName`。
 - `wasm.json` 的 `verified` 保持 `false`：本账号 `joycode_modelList` 只返回 Chat 类模型，`anthropic_completions` 与 `responses_completions` 逻辑已移植但**尚未在真实 Anthropic / Responses 上游模型上跑通**，且需在 Agent2API 宿主界面完成最终验收后才改为 `true`。

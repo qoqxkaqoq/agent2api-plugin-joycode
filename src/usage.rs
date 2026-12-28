@@ -152,7 +152,7 @@ pub fn query() -> Result<Value> {
     let data = agent2api_wasm_sdk::http::open_timeout(
         "POST",
         &crate::gateway::gateway_url("get_newpoint_ide"),
-        crate::gateway::gateway_headers(&account::pt_key(&secret)?, &account::tenant_of(&secret), &account::login_type_of(&secret)),
+        crate::gateway::query_headers(&account::pt_key(&secret)?, &account::tenant_of(&secret), &account::login_type_of(&secret)),
         Some(&json!({})),
         15_000,
     ).and_then(|response| {

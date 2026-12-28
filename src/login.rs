@@ -162,11 +162,21 @@ pub fn callback(_params: &Value) -> Result<Value> {
         "ptKey": got_key,
         "tenant": got_tenant,
         "loginType": got_login_type,
+        "erp": "",
     });
 
     match account::enrich_and_verify(secret.clone(), true) {
         Ok(enriched) => secret = enriched,
         Err(error) => return Ok(json!({ "state": "failed", "message": error.message })),
+    }
+
+    // 官方行为：登录成功后立即发一次 points_grant 领取当日积分（失败静默）。
+    if crate::settings::points_grant_enabled() {
+        crate::gateway::grant_points(
+            &account::pt_key(&secret).unwrap_or_default(),
+            &account::tenant_of(&secret),
+            &account::login_type_of(&secret),
+        );
     }
 
     Ok(json!({ "state": "done", "account": account::normalized_account(secret) }))
